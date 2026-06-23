@@ -13,7 +13,7 @@
         
         <remap from="/cmd_vel" to="/commands/velocity"/>
         
-        <remap from="/holonomic_robot/pose" to="/tf"/>
+        <remap from="/pose_stamped" to="/$(var name)/nwu/pose_stamped"/>
 
         <param name="log_file_path" value="$(find-pkg-share cbf_event_pkg)/data/sim_data.csv"/>
         <param name="robot_radius" value="0.18"/>

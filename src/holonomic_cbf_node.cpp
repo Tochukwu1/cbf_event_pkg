@@ -2,14 +2,13 @@
 #include <memory>
 #include <cmath>
 #include <algorithm>
-// #include <numbers>
 #include <fstream> // for CSV logging
 #include <filesystem> // for checking paths
 #include <string>
 
 #include "rclcpp/rclcpp.hpp"
 #include "geometry_msgs/msg/twist.hpp"
-#include "tf2_msgs/msg/tf_message.hpp"
+#include "geometry_msgs/msg/pose_stamped.hpp" //
 #include <Eigen/Dense>
 
 #include "tf2/LinearMath/Quaternion.h"
@@ -26,7 +25,7 @@ public:
         declare_all_parameters();
         load_parameters();
         
-        //  CSV Initialization 
+        // CSV Initialization 
         std::string file_path = this->get_parameter("log_file_path").as_string();
         
         csv_file_.open(file_path);
@@ -37,9 +36,11 @@ public:
             RCLCPP_ERROR(this->get_logger(), "Failed to open CSV for logging at: %s", file_path.c_str());
         }
         
-        cmd_pub_ = this->create_publisher<geometry_msgs::msg::Twist>("/cmd_vel", 1);
+        // Publisher
+        cmd_pub_ = this->create_publisher<geometry_msgs::msg::Twist>("/cmd_vel", 10);
         
-        state_sub_ = this->create_subscription<tf2_msgs::msg::TFMessage>("/holonomic_robot/pose", 1,
+        // Subscriber
+        state_sub_ = this->create_subscription<geometry_msgs::msg::PoseStamped>("/pose_stamped", 10,
                             std::bind(&HolonomicCBFNode::state_callback, this, _1));
 
         auto timer_period = std::chrono::milliseconds(timer_period_ms_);
@@ -48,10 +49,10 @@ public:
         q_current_ = Eigen::Vector3d::Zero(); 
         u_held_ = Eigen::Vector2d::Zero();    
 
-        RCLCPP_INFO(this->get_logger(), "Holonomic ETC-CBF Node Initialized. Awaiting TF pose...");
+        RCLCPP_INFO(this->get_logger(), "Holonomic ETC-CBF Node Initialized. Awaiting PoseStamped state...");
     }
 
-    //  Destructor to close CSV properly 
+    // Destructor to close CSV properly 
     ~HolonomicCBFNode() {
         if (csv_file_.is_open()) {
             csv_file_.close();
@@ -76,7 +77,7 @@ private:
     }
 
     rclcpp::Publisher<geometry_msgs::msg::Twist>::SharedPtr cmd_pub_;
-    rclcpp::Subscription<tf2_msgs::msg::TFMessage>::SharedPtr state_sub_;
+    rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr state_sub_; // Updated type
     rclcpp::TimerBase::SharedPtr trigger_timer_;
 
     bool state_received_;
@@ -136,34 +137,27 @@ private:
         timer_period_ms_ = this->get_parameter("timer_period_ms").as_int();
     }
 
-    void state_callback(const tf2_msgs::msg::TFMessage::SharedPtr msg)
+
+    void state_callback(const geometry_msgs::msg::PoseStamped::SharedPtr msg)
     {
-        for (const auto& transform_stamped : msg->transforms)
-        {
-            if (transform_stamped.child_frame_id == "holorob")
-            {
-                q_current_(0) = transform_stamped.transform.translation.x;
-                q_current_(1) = transform_stamped.transform.translation.y;
+        q_current_(0) = msg->pose.position.x;
+        q_current_(1) = msg->pose.position.y;
 
-                tf2::Quaternion q(
-                    transform_stamped.transform.rotation.x,
-                    transform_stamped.transform.rotation.y,
-                    transform_stamped.transform.rotation.z,
-                    transform_stamped.transform.rotation.w
-                );
+        tf2::Quaternion q(
+            msg->pose.orientation.x,
+            msg->pose.orientation.y,
+            msg->pose.orientation.z,
+            msg->pose.orientation.w
+        );
 
-                tf2::Matrix3x3 m(q);
-                double roll, pitch, yaw;
-                m.getRPY(roll, pitch, yaw);
+        tf2::Matrix3x3 m(q);
+        double roll, pitch, yaw;
+        m.getRPY(roll, pitch, yaw);
 
-                yaw = std::remainder(yaw, 2.0 * M_PI);
+        yaw = std::remainder(yaw, 2.0 * M_PI);
 
-                q_current_(2) = yaw;
-                state_received_ = true; 
-
-                break; 
-            }
-        }
+        q_current_(2) = yaw;
+        state_received_ = true; 
     }
 
     void trigger_loop()
@@ -209,7 +203,7 @@ private:
         bool is_startup = (u_held_.norm() < 0.01 && current_mode_ == ControlMode::INIT);
         bool is_nominal_update = (nom_error > update_thresh);
 
-        //  UPDATED TELEMETRY SNAPSHOT 
+        // UPDATED TELEMETRY SNAPSHOT 
         RCLCPP_INFO_THROTTLE(this->get_logger(), *this->get_clock(), 1000,
             "\n TELEMETRY SNAPSHOT \n"
             " Mode      : %s\n"
