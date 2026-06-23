@@ -140,7 +140,7 @@ private:
     {
         for (const auto& transform_stamped : msg->transforms)
         {
-            if (transform_stamped.child_frame_id == "holonomic_robot")
+            if (transform_stamped.child_frame_id == "holorob")
             {
                 q_current_(0) = transform_stamped.transform.translation.x;
                 q_current_(1) = transform_stamped.transform.translation.y;
