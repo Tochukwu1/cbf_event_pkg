@@ -17,13 +17,13 @@
 
         <param name="log_file_path" value="$(find-pkg-share cbf_event_pkg)/data/sim_data.csv"/>
         <param name="robot_radius" value="0.18"/>
-        <param name="obs_x" value="2.5"/>
-        <param name="obs_y" value="-0.2"/>
-        <param name="obs_radius" value="0.35"/>
-        <param name="goal_x" value="5.0"/>
-        <param name="goal_y" value="0.0"/>
+        <param name="obs_x" value="-0.226"/>
+        <param name="obs_y" value="-1.501"/>
+        <param name="obs_radius" value="0.5"/>
+        <param name="goal_x" value="-0.451"/>
+        <param name="goal_y" value="-3.002"/>
         <param name="goal_tolerance" value="0.05"/>
-        <param name="epsilon" value="0.05"/>
+        <param name="epsilon" value="0.02"/>
         <param name="k_p" value="0.5"/>
         <param name="max_v" value="1.0"/>
         <param name="timer_period_ms" value="10"/>
