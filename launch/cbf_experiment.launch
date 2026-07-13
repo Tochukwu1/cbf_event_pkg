@@ -15,7 +15,8 @@
         
         <remap from="/pose_stamped" to="/$(var name)/nwu/pose_stamped"/>
 
-        <param name="log_file_path" value="$(find-pkg-share cbf_event_pkg)/data/sim_data.csv"/>
+        <!-- <param name="log_file_path" value="$(find-pkg-share cbf_event_pkg)/data/sim_data.csv"/> -->
+        <param name="log_file_path" value="/home/hen/tochi_ws/src/hybrid_cbf/data/sim_data.csv"/>
         <param name="robot_radius" value="0.18"/>
         <param name="obs_x" value="-0.226"/>
         <param name="obs_y" value="-1.501"/>
