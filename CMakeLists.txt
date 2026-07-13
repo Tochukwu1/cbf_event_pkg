@@ -104,7 +104,7 @@ install(TARGETS
   cbf_event_node
   holonomic_cbf_node
   multi_obstacle_cbf_node
-  visual_servoing
+  visual_perception_node
   DESTINATION lib/${PROJECT_NAME}
 )
 
