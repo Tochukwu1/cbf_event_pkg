@@ -1,0 +1,44 @@
+<launch>
+    <!-- 1. Hardware Drivers & VRPN -->
+    <node pkg="joy" exec="joy_node" output="screen"/>
+
+    <arg name="name" default="holorob"/>
+    <node pkg="ros_vrpn_client" name="$(var name)" exec="ros_vrpn_client" output="screen">
+        <param name="vrpn_ip" value="192.168.1.104"/>
+        <param name="my_int" value="3883"/>
+    </node>
+
+    <node pkg="holonomic_control" exec="holonomic_motor_controller" output="screen"/>
+
+    <!-- 2. RealSense Camera Launch -->
+    <include file="$(find-pkg-share realsense2_camera)/launch/rs_launch.py">
+        <!-- CRITICAL: Must align depth to color for our 3D math to work -->
+        <arg name="align_depth.enable" value="true"/> 
+    </include>
+
+    <!-- 3. Perception Node (The upgraded C++ Vision Node) -->
+    <!-- Note: Make sure 'pkg' and 'exec' match how you built your vision node -->
+    <node pkg="cbf_event_pkg" name="perception_node" exec="visual_perception_node" output="screen">
+        <!-- Remap the topics to match the RealSense output -->
+        <remap from="/camera/color/image_raw" to="/camera/camera/color/image_raw"/>
+        <remap from="/camera/aligned_depth_to_color/image_raw" to="/camera/camera/aligned_depth_to_color/image_raw"/>
+        <remap from="/camera/camera_info" to="/camera/camera/color/camera_info"/>
+        <!-- Note: We do NOT remap cmd_vel here anymore, because CBF handles velocity now! -->
+    </node>
+
+    <!-- 4. Dynamic Multi-Obstacle CBF Node -->
+    <node pkg="cbf_event_pkg" name="multi_obstacle_cbf_node" exec="multi_obstacle_cbf_node" output="screen">
+        <remap from="/cmd_vel" to="/commands/velocity"/>
+        <remap from="/pose_stamped" to="/$(var name)/nwu/pose_stamped"/>
+
+        <param name="log_file_path" value="$(find-pkg-share cbf_event_pkg)/data/sim_data.csv"/>
+        <param name="robot_radius" value="0.18"/>
+        <param name="goal_x" value="5.0"/>
+        <param name="goal_y" value="0.0"/>
+        <param name="goal_tolerance" value="0.05"/>
+        <param name="epsilon" value="0.05"/>
+        <param name="k_p" value="0.5"/>
+        <param name="max_v" value="1.0"/>
+        <param name="timer_period_ms" value="10"/>
+    </node>
+</launch>
