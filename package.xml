@@ -3,20 +3,34 @@
 <package format="3">
   <name>cbf_event_pkg</name>
   <version>0.0.0</version>
-  <description>TODO: Package description</description>
+  <description>Self-contained package providing dynamic computer vision tracking alongside multiple barrier function controls.</description>
   <maintainer email="togri@todo.todo">togri</maintainer>
   <license>TODO: License declaration</license>
 
   <buildtool_depend>ament_cmake</buildtool_depend>
+  
+  <!-- Message Generation Dependencies -->
+  <buildtool_depend>rosidl_default_generators</buildtool_depend>
+  <exec_depend>rosidl_default_runtime</exec_depend>
+  <member_of_group>rosidl_interface_packages</member_of_group>
 
+  <!-- Core Communication & Math Dependencies -->
   <depend>rclcpp</depend>
   <depend>eigen3_cmake_module</depend>
   <depend>eigen</depend>
   <depend>geometry_msgs</depend>
   <depend>nav_msgs</depend>
+  <depend>std_msgs</depend>
   <depend>tf2</depend>
   <depend>tf2_geometry_msgs</depend>
-  <depend>tf2_msgs</depend> <test_depend>ament_lint_auto</test_depend>
+  <depend>tf2_msgs</depend>
+
+  <!-- Added Vision & Camera Pipeline Dependencies -->
+  <depend>sensor_msgs</depend>
+  <depend>cv_bridge</depend>
+  <depend>opencv</depend>
+
+  <test_depend>ament_lint_auto</test_depend>
   <test_depend>ament_lint_common</test_depend>
 
   <export>
