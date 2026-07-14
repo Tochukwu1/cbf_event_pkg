@@ -144,9 +144,23 @@ private:
 
     void obstacle_callback(const cbf_event_pkg::msg::ObstacleArray::SharedPtr msg)
     {
+        if (!state_received_) return; 
+        
         obstacles_.clear();
+        
+        // Extract global heading and position
+        double theta = q_current_(2);
+        double cos_th = std::cos(theta);
+        double sin_th = std::sin(theta);
+        double rx = q_current_(0);
+        double ry = q_current_(1);
+
         for (const auto& obs : msg->obstacles) {
-            obstacles_.push_back({Eigen::Vector2d(obs.x, obs.y), obs.radius});
+            // Transform local (camera/robot) frame to global (VRPN) frame
+            double global_x = rx + obs.x * cos_th - obs.y * sin_th;
+            double global_y = ry + obs.x * sin_th + obs.y * cos_th;
+            
+            obstacles_.push_back({Eigen::Vector2d(global_x, global_y), obs.radius});
         }
     }
 
@@ -198,6 +212,7 @@ private:
         if (n_obs == 0) {
             u_held_ = u_nom;
             
+            // Still need to scale if QP is skipped
             double speed = u_held_.norm();
             if (speed > max_v_) {
                 u_held_ = (u_held_ / speed) * max_v_;
@@ -218,11 +233,11 @@ private:
         bool is_cbf_trigger = false;
         bool is_cbf_intervening = false;
         double min_h = std::numeric_limits<double>::max();
-        double min_r = std::numeric_limits<double>::max();
+        double max_r = -std::numeric_limits<double>::max();
 
-        // Prepare matrices for the Multi-Constraint QP solver (A * u >= B)
-        Eigen::MatrixXd A(n_obs, 2);
-        Eigen::VectorXd B(n_obs);
+        // Matrix size accounts for obstacles + 4 velocity bounds
+        Eigen::MatrixXd A(n_obs + 4, 2);
+        Eigen::VectorXd B(n_obs + 4);
 
         // Evaluate conditions for all obstacles
         for (size_t i = 0; i < n_obs; ++i) {
@@ -230,11 +245,11 @@ private:
             min_h = std::min(min_h, h);
 
             Eigen::RowVector2d Lgh_val = Lg_h(q_current_, obstacles_[i]);
-            double b = -alpha_fun(h); // Assuming Lf_h is 0 for holonomic kinematics
+            double b = -alpha_fun(h); 
             double b_tight = b + epsilon_;
 
             double r = b - Lgh_val.dot(u_held_); 
-            min_r = std::min(min_r, r);
+            max_r = std::max(max_r, r);
 
             if (r >= 0.0) is_cbf_trigger = true;
 
@@ -245,6 +260,12 @@ private:
                 is_cbf_intervening = true;
             }
         }
+        
+        // Embed global velocity box constraints
+        A.row(n_obs)     <<  1.0,  0.0; B(n_obs)     = -max_v_; // +x bound
+        A.row(n_obs + 1) << -1.0,  0.0; B(n_obs + 1) = -max_v_; // -x bound
+        A.row(n_obs + 2) <<  0.0,  1.0; B(n_obs + 2) = -max_v_; // +y bound
+        A.row(n_obs + 3) <<  0.0, -1.0; B(n_obs + 3) = -max_v_; // -y bound
         
         last_min_h_ = min_h;
         double update_thresh = std::min(0.05, 0.2 * dist_to_goal);
@@ -262,7 +283,7 @@ private:
             " Nom Error : %.3f (Triggers Update if > %.3f)\n"
             " u_held    : [%.3f, %.3f]",
             mode_to_string(current_mode_).c_str(), dist_to_goal, min_h, 
-            min_r, nom_error, update_thresh, u_held_(0), u_held_(1));
+            max_r, nom_error, update_thresh, u_held_(0), u_held_(1));
 
         if (is_cbf_trigger || is_nominal_update || is_startup)
         {
@@ -286,11 +307,6 @@ private:
                     current_mode_ = ControlMode::NOMINAL;
                 }
             }
-
-            double speed = u_held_.norm();
-            if (speed > max_v_) {
-                u_held_ = (u_held_ / speed) * max_v_;
-            }
         }
 
         publish_control(u_held_);
@@ -301,11 +317,9 @@ private:
     {
         double theta = q_current_(2); 
 
+        // Convert optimal global velocity to local robot frame
         double vx_local = u_global(0) * std::cos(theta) + u_global(1) * std::sin(theta);
         double vy_local = -u_global(0) * std::sin(theta) + u_global(1) * std::cos(theta);
-
-        vx_local = std::clamp(vx_local, -max_v_, max_v_);
-        vy_local = std::clamp(vy_local, -max_v_, max_v_);
 
         auto cmd = geometry_msgs::msg::Twist();
         cmd.linear.x = vx_local; 
@@ -350,7 +364,7 @@ private:
     /*
      * Hildreth's Quadratic Programming Procedure
      * Solves: min 0.5 * ||u - u_nom||^2  s.t.  A * u >= B
-     * This avoids needing heavy external solvers (OSQP) for multi-constraint CBF.
+     * Handles obstacles AND max velocity constraints robustly.
      */
     Eigen::Vector2d solve_cbf_qp_hildreth(const Eigen::Vector2d& u_nom, const Eigen::MatrixXd& A, const Eigen::VectorXd& B)
     {

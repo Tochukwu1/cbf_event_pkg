@@ -178,7 +178,7 @@ private:
         }
     }
 
-    void publish_obstacle_data()
+   void publish_obstacle_data()
     {
         if (posX >= 0 && posY >= 0 && !current_depth_image_.empty())
         {
@@ -189,15 +189,35 @@ private:
 
             if (Z > 0.1 && Z < 5.0)
             {
+                //  Box Dimensions (Adjusted to match the physical carton acting as obstacle) 
+                const double BOX_WIDTH = 0.40;  // e.g., 40cm wide
+                const double BOX_DEPTH = 0.30;  // e.g., 30cm deep
+                // 
+
+                // 1. Position calculations for the front face of the box (where the paper is)
                 double X = (u - cx) * Z / fx;
                 double Y = (v - cy) * Z / fy;
-                double obs_x_robot = Z;
+
+                // 2. Shift the center of the obstacle from the front face to the middle of the box
+                double center_Z = Z + (BOX_DEPTH / 2.0); 
+
+                // Map camera coordinates (Z forward, X right) to robot local frame (X forward, Y left)
+                double obs_x_robot = center_Z;
                 double obs_y_robot = -X;
 
+                // 3. Create a safe radius that encompasses the entire box
+                // Using half the box diagonal guarantees the corners are inside the CBF boundary
+                double box_corner_radius = std::sqrt(std::pow(BOX_WIDTH / 2.0, 2) + std::pow(BOX_DEPTH / 2.0, 2));
+
+                // Add a 5cm safety buffer to the box radius to account for depth sensor noise
+                double safe_radius = box_corner_radius + 0.05; 
+                safe_radius = std::clamp(safe_radius, 0.1, 1.5); 
+
+                // 4. Populate and publish the obstacle message
                 cbf_event_pkg::msg::Obstacle obs_msg;
                 obs_msg.x = obs_x_robot;
                 obs_msg.y = obs_y_robot;
-                obs_msg.radius = 0.4;
+                obs_msg.radius = safe_radius;
 
                 cbf_event_pkg::msg::ObstacleArray array_msg;
                 array_msg.header.stamp = this->now();
@@ -207,7 +227,8 @@ private:
                 obstacle_pub_->publish(array_msg);
 
                 RCLCPP_INFO_THROTTLE(this->get_logger(), *this->get_clock(), 500,
-                                     "Published Obstacle -> X: %.2f m, Y: %.2f m", obs_x_robot, obs_y_robot);
+                                    "Published Box Obstacle -> X: %.2f, Y: %.2f, R: %.2f m", 
+                                    obs_x_robot, obs_y_robot, safe_radius);
             }
         }
     }
