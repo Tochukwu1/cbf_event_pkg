@@ -100,6 +100,7 @@ private:
     Eigen::Vector2d u_held_;
 
     std::vector<Obstacle> obstacles_;
+
     Eigen::Vector2d goal_;
 
     double robot_radius_;
@@ -144,23 +145,67 @@ private:
 
     void obstacle_callback(const cbf_event_pkg::msg::ObstacleArray::SharedPtr msg)
     {
-        if (!state_received_) return; 
-        
-        obstacles_.clear();
-        
-        // Extract global heading and position
+        if (!state_received_ || msg->obstacles.empty()) return; 
+
         double theta = q_current_(2);
         double cos_th = std::cos(theta);
         double sin_th = std::sin(theta);
         double rx = q_current_(0);
         double ry = q_current_(1);
 
+        // Define thresholds
+        const double UPDATE_THRESHOLD = 0.15; // Min shift to trigger update
+        const double ASSOCIATION_GATE = 1.0;  // Max distance to associate with existing obstacle
+
+        // 1. Initial Latch: If memory is empty, record the first sightings
+        if (obstacles_.empty()) {
+            for (const auto& obs : msg->obstacles) {
+                double global_x = rx + obs.x * cos_th - obs.y * sin_th;
+                double global_y = ry + obs.x * sin_th + obs.y * cos_th;
+                obstacles_.push_back({Eigen::Vector2d(global_x, global_y), obs.radius});
+            }
+            RCLCPP_INFO(this->get_logger(), "INITIAL LATCH: Obstacle(s) recorded in global frame.");
+            return;
+        }
+
+        // 2. Threshold Gating & New Obstacle Addition
         for (const auto& obs : msg->obstacles) {
-            // Transform local (camera/robot) frame to global (VRPN) frame
             double global_x = rx + obs.x * cos_th - obs.y * sin_th;
             double global_y = ry + obs.x * sin_th + obs.y * cos_th;
-            
-            obstacles_.push_back({Eigen::Vector2d(global_x, global_y), obs.radius});
+            Eigen::Vector2d new_pos(global_x, global_y);
+
+            bool is_new_obstacle = true;
+            double min_dist = std::numeric_limits<double>::max();
+            Obstacle* closest_obs = nullptr;
+
+            // Find the closest stored obstacle to this new detection
+            for (auto& stored_obs : obstacles_) {
+                double dist = (stored_obs.center - new_pos).norm();
+                if (dist < min_dist) {
+                    min_dist = dist;
+                    closest_obs = &stored_obs;
+                }
+            }
+
+            // If it belongs to an existing obstacle (within 1.0m)
+            if (closest_obs != nullptr && min_dist < ASSOCIATION_GATE) {
+                is_new_obstacle = false; // We found a match
+                
+                // Only update memory if the sensor data shifted significantly (> 15cm)
+                if (min_dist > UPDATE_THRESHOLD) {
+                    closest_obs->center = new_pos;
+                    closest_obs->radius = obs.radius;
+                    RCLCPP_INFO(this->get_logger(), 
+                        ">> OBSTACLE ESTIMATE UPDATED: Shifted by %.2f m based on closer sensor data.", min_dist);
+                }
+            }
+
+            // If it's too far from everything we know, it must be a completely new box
+            if (is_new_obstacle) {
+                obstacles_.push_back({new_pos, obs.radius});
+                RCLCPP_INFO(this->get_logger(), 
+                    ">> NEW OBSTACLE LATCHED: [X: %.2f, Y: %.2f]", global_x, global_y);
+            }
         }
     }
 
@@ -212,7 +257,7 @@ private:
         if (n_obs == 0) {
             u_held_ = u_nom;
             
-            // Still need to scale if QP is skipped
+            // Post-scaling for nominal velocity
             double speed = u_held_.norm();
             if (speed > max_v_) {
                 u_held_ = (u_held_ / speed) * max_v_;
@@ -233,11 +278,11 @@ private:
         bool is_cbf_trigger = false;
         bool is_cbf_intervening = false;
         double min_h = std::numeric_limits<double>::max();
-        double max_r = -std::numeric_limits<double>::max();
+        double max_r = -std::numeric_limits<double>::max(); 
 
-        // Matrix size accounts for obstacles + 4 velocity bounds
-        Eigen::MatrixXd A(n_obs + 4, 2);
-        Eigen::VectorXd B(n_obs + 4);
+        // Matrices ONLY contain obstacle constraints (no velocity bounds)
+        Eigen::MatrixXd A(n_obs, 2);
+        Eigen::VectorXd B(n_obs);
 
         // Evaluate conditions for all obstacles
         for (size_t i = 0; i < n_obs; ++i) {
@@ -261,12 +306,6 @@ private:
             }
         }
         
-        // Embed global velocity box constraints
-        A.row(n_obs)     <<  1.0,  0.0; B(n_obs)     = -max_v_; // +x bound
-        A.row(n_obs + 1) << -1.0,  0.0; B(n_obs + 1) = -max_v_; // -x bound
-        A.row(n_obs + 2) <<  0.0,  1.0; B(n_obs + 2) = -max_v_; // +y bound
-        A.row(n_obs + 3) <<  0.0, -1.0; B(n_obs + 3) = -max_v_; // -y bound
-        
         last_min_h_ = min_h;
         double update_thresh = std::min(0.05, 0.2 * dist_to_goal);
         double nom_error = (u_held_ - u_nom).norm();
@@ -287,7 +326,7 @@ private:
 
         if (is_cbf_trigger || is_nominal_update || is_startup)
         {
-            // Solve the multi-constraint QP
+            // Solve the multi-constraint QP for OBSTACLES ONLY
             u_held_ = solve_cbf_qp_hildreth(u_nom, A, B); 
 
             if (is_cbf_intervening)
@@ -307,6 +346,12 @@ private:
                     current_mode_ = ControlMode::NOMINAL;
                 }
             }
+
+            // RESTORED: Safe magnitude scaling (same as working single-obstacle code)
+            double speed = u_held_.norm();
+            if (speed > max_v_) {
+                u_held_ = (u_held_ / speed) * max_v_;
+            }
         }
 
         publish_control(u_held_);
@@ -320,6 +365,10 @@ private:
         // Convert optimal global velocity to local robot frame
         double vx_local = u_global(0) * std::cos(theta) + u_global(1) * std::sin(theta);
         double vy_local = -u_global(0) * std::sin(theta) + u_global(1) * std::cos(theta);
+
+        // RESTORED: Hardware Safety Net limit clipping (same as working single-obstacle code)
+        vx_local = std::clamp(vx_local, -max_v_, max_v_);
+        vy_local = std::clamp(vy_local, -max_v_, max_v_);
 
         auto cmd = geometry_msgs::msg::Twist();
         cmd.linear.x = vx_local; 
@@ -364,7 +413,6 @@ private:
     /*
      * Hildreth's Quadratic Programming Procedure
      * Solves: min 0.5 * ||u - u_nom||^2  s.t.  A * u >= B
-     * Handles obstacles AND max velocity constraints robustly.
      */
     Eigen::Vector2d solve_cbf_qp_hildreth(const Eigen::Vector2d& u_nom, const Eigen::MatrixXd& A, const Eigen::VectorXd& B)
     {

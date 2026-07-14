@@ -47,10 +47,18 @@ public:
         // Timer at 20 Hz
         timer_ = this->create_wall_timer(std::chrono::milliseconds(50), std::bind(&ObjectDetection::timer_callback, this));
 
-        // Default HSV thresholds for a green object
-        iLowH = 53; iHighH = 90;
-        iLowS = 140; iHighS = 255;
-        iLowV = 0;  iHighV = 255;
+        // // Default HSV thresholds for a green object
+        // iLowH = 53; iHighH = 90;
+        // iLowS = 140; iHighS = 255;
+        // iLowV = 0;  iHighV = 255;
+
+        // Default HSV thresholds for a blue object
+        iLowH = 100;
+        iHighH = 130;
+        iLowS = 120;
+        iHighS = 255;
+        iLowV = 50;
+        iHighV = 255;
 
         this->declare_parameter<bool>("TB4_USED", false);
         TB4_USED = this->get_parameter("TB4_USED").as_bool();
@@ -67,6 +75,7 @@ private:
     rclcpp::Publisher<cbf_event_pkg::msg::ObstacleArray>::SharedPtr obstacle_pub_;
     rclcpp::TimerBase::SharedPtr timer_;
     
+    
     // HSV Variables
     int iLowH, iHighH, iLowS, iHighS, iLowV, iHighV;
 
@@ -74,6 +83,10 @@ private:
     sensor_msgs::msg::Image::SharedPtr cur_image_;
     cv::Mat current_depth_image_;
     cv::Mat imgOriginal, imgHSV, imgThreshold;
+
+    // For video recording 
+    cv::VideoWriter video_writer_;
+    bool recording_initialized_ = false;
     
     // Variables for detected object
     cv::Moments oMoments;
@@ -82,7 +95,8 @@ private:
     float posX, posY;
 
     // The minArea threshold based on the expected size of the detected object
-    const float minArea = 500.0;
+    // const float minArea = 500.0;
+    const float minArea = 3000.0;
 
     // Camera Intrinsics
     float fx = 0.0, fy = 0.0, cx = 0.0, cy = 0.0;
@@ -187,7 +201,7 @@ private:
             uint16_t depth_mm = current_depth_image_.at<uint16_t>(v, u);
             double Z = depth_mm / 1000.0;
 
-            if (Z > 0.1 && Z < 5.0)
+            if (Z > 0.1 && Z < 3.0)
             {
                 //  Box Dimensions (Adjusted to match the physical carton acting as obstacle) 
                 const double BOX_WIDTH = 0.40;  // e.g., 40cm wide
@@ -236,27 +250,79 @@ private:
     // Function to show the opencv image
     void show_opencv_image()
     {
-        // Draw a circle at the detected object's centroid if valid
+        // Draw detection
         if (posX >= 0 && posY >= 0)
         {
-            cv::circle(imgOriginal, cv::Point(static_cast<int>(posX), static_cast<int>(posY)), 5, cv::Scalar(0, 0, 255), -1);
-            if (!current_depth_image_.empty()) 
+            cv::circle(imgOriginal,
+                    cv::Point(static_cast<int>(posX), static_cast<int>(posY)),
+                    5,
+                    cv::Scalar(0,0,255),
+                    -1);
+
+            if (!current_depth_image_.empty())
             {
                 int u = std::clamp(static_cast<int>(posX), 0, current_depth_image_.cols - 1);
                 int v = std::clamp(static_cast<int>(posY), 0, current_depth_image_.rows - 1);
-                double Z = current_depth_image_.at<uint16_t>(v, u) / 1000.0;
-                std::string depth_text = "Dist: " + std::to_string(Z).substr(0, 4) + "m";
-                cv::putText(imgOriginal, depth_text, cv::Point(posX + 10, posY - 10), 
-                cv::FONT_HERSHEY_SIMPLEX, 0.5, cv::Scalar(0, 255, 0), 2);
+
+                double Z = current_depth_image_.at<uint16_t>(v,u) / 1000.0;
+
+                std::string depth_text = "Dist: " + std::to_string(Z).substr(0,4) + "m";
+
+                cv::putText(imgOriginal,
+                            depth_text,
+                            cv::Point(posX+10,posY-10),
+                            cv::FONT_HERSHEY_SIMPLEX,
+                            0.5,
+                            cv::Scalar(0,255,0),
+                            2);
             }
         }
 
+
+        // Initialize video writer once
+        if (!recording_initialized_)
+        {
+            int width = imgOriginal.cols;
+            int height = imgOriginal.rows;
+
+            video_writer_.open("/home/hen/tochi_rosbags/object_detection_record.mp4",
+                cv::VideoWriter::fourcc('m','p','4','v'),
+                20.0,
+                cv::Size(width,height)
+            );
+
+            if (!video_writer_.isOpened())
+            {
+                RCLCPP_ERROR(this->get_logger(),
+                            "Could not open video writer!");
+            }
+            else
+            {
+                RCLCPP_INFO(this->get_logger(),
+                            "Recording started: object_detection_record.mp4");
+            }
+
+            recording_initialized_ = true;
+        }
+
+
+        // Save frame
+        if (video_writer_.isOpened())
+        {
+            video_writer_.write(imgOriginal);
+        }
+
+
         cv::imshow("Object Detection", imgOriginal);
 
-        // Allow user to quit by pressing 'esc'
+
         if (cv::waitKey(30) == 27)
         {
-            RCLCPP_INFO(this->get_logger(), "ESC key pressed. Shutting down.");
+            video_writer_.release();
+
+            RCLCPP_INFO(this->get_logger(),
+                        "Recording saved.");
+
             rclcpp::shutdown();
         }
     }
