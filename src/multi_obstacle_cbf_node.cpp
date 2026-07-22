@@ -38,14 +38,14 @@ public:
         load_parameters();
         
         // CSV Initialization 
-        std::string file_path = this->get_parameter("log_file_path").as_string();
+        base_log_path_ = this->get_parameter("log_file_path").as_string();
         
-        csv_file_.open(file_path);
+        csv_file_.open(base_log_path_);
         if (csv_file_.is_open()) {
-            csv_file_ << "time,x,y,theta,u_x,u_y,mode,min_h\n";
-            RCLCPP_INFO(this->get_logger(), "Logging data to: %s", file_path.c_str());
+            csv_file_ << "time,x,y,theta,u_x,u_y,u_nom_x,u_nom_y,mode,min_h,max_r\n";
+            RCLCPP_INFO(this->get_logger(), "Logging data to: %s", base_log_path_.c_str());
         } else {
-            RCLCPP_ERROR(this->get_logger(), "Failed to open CSV for logging at: %s", file_path.c_str());
+            RCLCPP_ERROR(this->get_logger(), "Failed to open CSV for logging at: %s", base_log_path_.c_str());
         }
         
         // Publisher
@@ -62,7 +62,8 @@ public:
         trigger_timer_ = this->create_wall_timer(timer_period, std::bind(&MultiObstacleCBFNode::trigger_loop, this));
 
         q_current_ = Eigen::Vector3d::Zero(); 
-        u_held_ = Eigen::Vector2d::Zero();    
+        u_held_ = Eigen::Vector2d::Zero();
+        u_nom_ = Eigen::Vector2d::Zero();
 
         RCLCPP_INFO(this->get_logger(), "Dynamic Multi-Obstacle CBF Node Initialized. Awaiting state and perception data...");
     }
@@ -70,7 +71,18 @@ public:
     ~MultiObstacleCBFNode() {
         if (csv_file_.is_open()) {
             csv_file_.close();
-            RCLCPP_INFO(this->get_logger(), "Saved and closed simulation data log.");
+        }
+        
+        // Generate a companion CSV for the dynamic obstacles
+        std::string obs_path = base_log_path_.substr(0, base_log_path_.find_last_of('.')) + "_obstacles.csv";
+        std::ofstream obs_file(obs_path);
+        if (obs_file.is_open()) {
+            obs_file << "x,y,radius\n";
+            for(const auto& obs : obstacles_) {
+                obs_file << obs.center(0) << "," << obs.center(1) << "," << obs.radius << "\n";
+            }
+            obs_file.close();
+            RCLCPP_INFO(this->get_logger(), "Saved dynamic obstacle map to: %s", obs_path.c_str());
         }
     }
 
@@ -79,6 +91,7 @@ private:
     ControlMode current_mode_ = ControlMode::INIT;
 
     std::ofstream csv_file_; 
+    std::string base_log_path_;
 
     std::string mode_to_string(ControlMode mode) {
         switch (mode) {
@@ -98,6 +111,7 @@ private:
     bool state_received_;
     Eigen::Vector3d q_current_;
     Eigen::Vector2d u_held_;
+    Eigen::Vector2d u_nom_;
 
     std::vector<Obstacle> obstacles_;
 
@@ -110,7 +124,8 @@ private:
     double goal_tolerance_; 
     int timer_period_ms_; 
 
-    double last_min_h_ = 0.0; // Tracked for telemetry 
+    double last_min_h_ = 0.0;
+    double last_max_r_ = 0.0;
 
     void declare_all_parameters()
     {
@@ -178,7 +193,6 @@ private:
             double min_dist = std::numeric_limits<double>::max();
             Obstacle* closest_obs = nullptr;
 
-            // Find the closest stored obstacle to this new detection
             for (auto& stored_obs : obstacles_) {
                 double dist = (stored_obs.center - new_pos).norm();
                 if (dist < min_dist) {
@@ -187,11 +201,9 @@ private:
                 }
             }
 
-            // If it belongs to an existing obstacle (within 1.0m)
             if (closest_obs != nullptr && min_dist < ASSOCIATION_GATE) {
-                is_new_obstacle = false; // We found a match
+                is_new_obstacle = false; 
                 
-                // Only update memory if the sensor data shifted significantly (> 15cm)
                 if (min_dist > UPDATE_THRESHOLD) {
                     closest_obs->center = new_pos;
                     closest_obs->radius = obs.radius;
@@ -200,7 +212,6 @@ private:
                 }
             }
 
-            // If it's too far from everything we know, it must be a completely new box
             if (is_new_obstacle) {
                 obstacles_.push_back({new_pos, obs.radius});
                 RCLCPP_INFO(this->get_logger(), 
@@ -249,15 +260,13 @@ private:
             return;
         }
 
-        Eigen::Vector2d u_nom = -k_p_ * (p - goal_);
+        u_nom_ = -k_p_ * (p - goal_);
 
         size_t n_obs = obstacles_.size();
         
-        // If no obstacles are detected, proceed with nominal control
         if (n_obs == 0) {
-            u_held_ = u_nom;
+            u_held_ = u_nom_;
             
-            // Post-scaling for nominal velocity
             double speed = u_held_.norm();
             if (speed > max_v_) {
                 u_held_ = (u_held_ / speed) * max_v_;
@@ -280,11 +289,9 @@ private:
         double min_h = std::numeric_limits<double>::max();
         double max_r = -std::numeric_limits<double>::max(); 
 
-        // Matrices ONLY contain obstacle constraints (no velocity bounds)
         Eigen::MatrixXd A(n_obs, 2);
         Eigen::VectorXd B(n_obs);
 
-        // Evaluate conditions for all obstacles
         for (size_t i = 0; i < n_obs; ++i) {
             double h = h_barrier(q_current_, obstacles_[i]);
             min_h = std::min(min_h, h);
@@ -301,14 +308,16 @@ private:
             A.row(i) = Lgh_val;
             B(i) = b_tight;
 
-            if (Lgh_val.dot(u_nom) < b_tight) {
+            if (Lgh_val.dot(u_nom_) < b_tight) {
                 is_cbf_intervening = true;
             }
         }
         
         last_min_h_ = min_h;
+        last_max_r_ = max_r;
+        
         double update_thresh = std::min(0.05, 0.2 * dist_to_goal);
-        double nom_error = (u_held_ - u_nom).norm();
+        double nom_error = (u_held_ - u_nom_).norm();
 
         bool is_startup = (u_held_.norm() < 0.01 && current_mode_ == ControlMode::INIT);
         bool is_nominal_update = (nom_error > update_thresh);
@@ -326,8 +335,7 @@ private:
 
         if (is_cbf_trigger || is_nominal_update || is_startup)
         {
-            // Solve the multi-constraint QP for OBSTACLES ONLY
-            u_held_ = solve_cbf_qp_hildreth(u_nom, A, B); 
+            u_held_ = solve_cbf_qp_hildreth(u_nom_, A, B); 
 
             if (is_cbf_intervening)
             {
@@ -347,7 +355,6 @@ private:
                 }
             }
 
-            // RESTORED: Safe magnitude scaling (same as working single-obstacle code)
             double speed = u_held_.norm();
             if (speed > max_v_) {
                 u_held_ = (u_held_ / speed) * max_v_;
@@ -362,11 +369,9 @@ private:
     {
         double theta = q_current_(2); 
 
-        // Convert optimal global velocity to local robot frame
         double vx_local = u_global(0) * std::cos(theta) + u_global(1) * std::sin(theta);
         double vy_local = -u_global(0) * std::sin(theta) + u_global(1) * std::cos(theta);
 
-        // RESTORED: Hardware Safety Net limit clipping (same as working single-obstacle code)
         vx_local = std::clamp(vx_local, -max_v_, max_v_);
         vy_local = std::clamp(vy_local, -max_v_, max_v_);
 
@@ -386,8 +391,11 @@ private:
                       << q_current_(2) << ","
                       << u_held_(0) << ","
                       << u_held_(1) << ","
+                      << u_nom_(0) << ","
+                      << u_nom_(1) << ","
                       << mode_to_string(current_mode_) << ","
-                      << last_min_h_ << "\n";
+                      << last_min_h_ << ","
+                      << last_max_r_ << "\n";
         }
     }
 
@@ -410,21 +418,14 @@ private:
         return 1.0 * h; 
     }
 
-    /*
-     * Hildreth's Quadratic Programming Procedure
-     * Solves: min 0.5 * ||u - u_nom||^2  s.t.  A * u >= B
-     */
     Eigen::Vector2d solve_cbf_qp_hildreth(const Eigen::Vector2d& u_nom, const Eigen::MatrixXd& A, const Eigen::VectorXd& B)
     {
         int n_cons = A.rows();
         if (n_cons == 0) return u_nom;
 
-        // Quadratic dual matrix H = A * A^T
         Eigen::MatrixXd H = A * A.transpose();
-        // Add small regularization to avoid singular matrices if gradients are exact zero
         H += 1e-6 * Eigen::MatrixXd::Identity(n_cons, n_cons); 
         
-        // Linear dual vector C = A * u_nom - B
         Eigen::VectorXd C = A * u_nom - B;
 
         Eigen::VectorXd lambda = Eigen::VectorXd::Zero(n_cons);
@@ -441,7 +442,6 @@ private:
                         w += H(i, j) * lambda(j);
                     }
                 }
-                // Update lagrange multiplier with projection onto positive orthant
                 lambda(i) = std::max(0.0, -w / H(i, i));
             }
             if ((lambda - lambda_prev).norm() < tol) {
@@ -450,7 +450,6 @@ private:
             lambda_prev = lambda;
         }
 
-        // Return optimal control input mapping
         return u_nom + A.transpose() * lambda;
     }
 };

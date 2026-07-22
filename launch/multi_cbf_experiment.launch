@@ -1,4 +1,8 @@
 <launch>
+    <!-- 0. Dynamic Arguments for Experimental Matrix -->
+    <arg name="epsilon_val" default="0.02"/>
+    <arg name="log_name" default="sim_data.csv"/>
+
     <!-- 1. Hardware Drivers & VRPN -->
     <node pkg="joy" exec="joy_node" output="screen"/>
 
@@ -17,13 +21,10 @@
     </include>
 
     <!-- 3. Perception Node (The upgraded C++ Vision Node) -->
-    <!-- Note: Make sure 'pkg' and 'exec' match how you built your vision node -->
     <node pkg="cbf_event_pkg" name="perception_node" exec="visual_perception_node" output="screen">
-        <!-- Remap the topics to match the RealSense output -->
         <remap from="/camera/color/image_raw" to="/camera/camera/color/image_raw"/>
         <remap from="/camera/aligned_depth_to_color/image_raw" to="/camera/camera/aligned_depth_to_color/image_raw"/>
         <remap from="/camera/camera_info" to="/camera/camera/color/camera_info"/>
-        <!-- Note: We do NOT remap cmd_vel here anymore, because CBF handles velocity now! -->
     </node>
 
     <!-- 4. Dynamic Multi-Obstacle CBF Node -->
@@ -31,12 +32,17 @@
         <remap from="/cmd_vel" to="/commands/velocity"/>
         <remap from="/pose_stamped" to="/$(var name)/nwu/pose_stamped"/>
 
-        <param name="log_file_path" value="$(find-pkg-share cbf_event_pkg)/data/sim_data.csv"/>
+        <!-- Inject the dynamic filename. Using the absolute path prevents your data from being wiped during a colcon build -->
+        <param name="log_file_path" value="/home/hen/tochi_ws/src/hybrid_cbf/data/$(var log_name)"/>
+        
         <param name="robot_radius" value="0.18"/>
-         <param name="goal_x" value="-0.451"/>
+        <param name="goal_x" value="-0.451"/>
         <param name="goal_y" value="-3.002"/>
         <param name="goal_tolerance" value="0.05"/>
-        <param name="epsilon" value="0.02"/>
+        
+        <!-- Inject the dynamic epsilon -->
+        <param name="epsilon" value="$(var epsilon_val)"/>
+        
         <param name="k_p" value="0.5"/>
         <param name="max_v" value="1.0"/>
         <param name="timer_period_ms" value="10"/>
