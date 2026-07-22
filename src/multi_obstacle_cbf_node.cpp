@@ -7,6 +7,8 @@
 #include <string>
 #include <vector>
 #include <limits>
+#include <iomanip>  // Added for std::setprecision
+#include <sstream>  // Added for std::stringstream
 
 #include "rclcpp/rclcpp.hpp"
 #include "geometry_msgs/msg/twist.hpp"
@@ -37,8 +39,17 @@ public:
         declare_all_parameters();
         load_parameters();
         
-        // CSV Initialization 
-        base_log_path_ = this->get_parameter("log_file_path").as_string();
+        // --- Dynamic CSV Filename Generation ---
+        std::string log_dir = this->get_parameter("log_dir").as_string();
+        bool is_baseline = this->get_parameter("is_baseline").as_bool();
+        
+        if (is_baseline) {
+            base_log_path_ = log_dir + "sim_data_baseline.csv";
+        } else {
+            std::stringstream ss;
+            ss << std::fixed << std::setprecision(2) << epsilon_;
+            base_log_path_ = log_dir + "sim_data_eps_" + ss.str() + ".csv";
+        }
         
         csv_file_.open(base_log_path_);
         if (csv_file_.is_open()) {
@@ -129,16 +140,16 @@ private:
 
     void declare_all_parameters()
     {
-        this->declare_parameter<std::string>("log_file_path", "sim_data.csv");
-        this->declare_parameter("robot_radius", 0.18);
+        //
+        this->declare_parameter<std::string>("log_dir", "/home/hen/tochi_ws/src/hybrid_cbf/data/");
+        this->declare_parameter<bool>("is_baseline", false);
         
+        this->declare_parameter("robot_radius", 0.18);
         this->declare_parameter("goal_x", 4.0);
         this->declare_parameter("goal_y", 0.0);
         this->declare_parameter("goal_tolerance", 0.05);
-
         this->declare_parameter("epsilon", 0.01);
         this->declare_parameter("k_p", 0.5);
-
         this->declare_parameter("max_v", 1.0);
         this->declare_parameter("timer_period_ms", 10);
     }
@@ -146,7 +157,6 @@ private:
     void load_parameters()
     {
         robot_radius_ = this->get_parameter("robot_radius").as_double();
-        
         goal_ = Eigen::Vector2d(
                 this->get_parameter("goal_x").as_double(),
                 this->get_parameter("goal_y").as_double()
@@ -168,11 +178,9 @@ private:
         double rx = q_current_(0);
         double ry = q_current_(1);
 
-        // Define thresholds
-        const double UPDATE_THRESHOLD = 0.15; // Min shift to trigger update
-        const double ASSOCIATION_GATE = 1.0;  // Max distance to associate with existing obstacle
+        const double UPDATE_THRESHOLD = 0.15; 
+        const double ASSOCIATION_GATE = 1.0;  
 
-        // 1. Initial Latch: If memory is empty, record the first sightings
         if (obstacles_.empty()) {
             for (const auto& obs : msg->obstacles) {
                 double global_x = rx + obs.x * cos_th - obs.y * sin_th;
@@ -183,7 +191,6 @@ private:
             return;
         }
 
-        // 2. Threshold Gating & New Obstacle Addition
         for (const auto& obs : msg->obstacles) {
             double global_x = rx + obs.x * cos_th - obs.y * sin_th;
             double global_y = ry + obs.x * sin_th + obs.y * cos_th;

@@ -1,7 +1,7 @@
 <launch>
     <!-- 0. Dynamic Arguments for Experimental Matrix -->
+    <arg name="mode" default="cbf"/> <!-- Accepts 'baseline' or 'cbf' -->
     <arg name="epsilon_val" default="0.02"/>
-    <arg name="log_name" default="sim_data.csv"/>
 
     <!-- 1. Hardware Drivers & VRPN -->
     <node pkg="joy" exec="joy_node" output="screen"/>
@@ -32,8 +32,11 @@
         <remap from="/cmd_vel" to="/commands/velocity"/>
         <remap from="/pose_stamped" to="/$(var name)/nwu/pose_stamped"/>
 
-        <!-- Inject the dynamic filename. Using the absolute path prevents your data from being wiped during a colcon build -->
-        <param name="log_file_path" value="/home/hen/tochi_ws/src/hybrid_cbf/data/$(var log_name)"/>
+        <!-- Pass the base directory -->
+        <param name="log_dir" value="/home/hen/tochi_ws/src/hybrid_cbf/data/"/>
+        
+        <!-- Dynamically pass true if mode:=baseline is used in terminal, false otherwise -->
+        <param name="is_baseline" value="$(eval '\'true\' if \'$(var mode)\' == \'baseline\' else \'false\'')"/>
         
         <param name="robot_radius" value="0.18"/>
         <param name="goal_x" value="-0.451"/>
